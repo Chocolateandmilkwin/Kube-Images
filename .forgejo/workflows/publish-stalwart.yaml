@@ -26,9 +26,10 @@ env:
   DOCKER_BUILDKIT: "1"
 
 jobs:
-  amd64:
-    # amd64 runner on the Framework nodes (forgejo-runner-framework.yaml). It can't emulate arm64,
-    # so an arm64 image needs its own job later.
+  arm64:
+    # Stalwart runs on the arm64 radxa nodes, but is built on the much faster amd64 runner on the
+    # Framework nodes (forgejo-runner-framework.yaml): upstream's Dockerfile cross-compiles, and only
+    # the few commands in its final stage run under QEMU emulation.
     runs-on: docker-amd64
     steps:
       - name: Install Docker CLI
@@ -62,6 +63,10 @@ jobs:
           fi
           grep -q '^ENV CARGO_BUILD_JOBS=4 ' src/Dockerfile
 
+      - name: Enable arm64 emulation
+        # Registers QEMU for arm64 binaries in the Framework node's kernel (until it reboots).
+        run: docker run --privileged --rm docker.io/tonistiigi/binfmt:qemu-v10.2.3 --install arm64
+
       - name: Log in to the Forgejo container registry
         run: |
           printf '%s' '${{ secrets.REGISTRY_TOKEN }}' | docker login "$REGISTRY" \
@@ -71,8 +76,12 @@ jobs:
       - name: Build and publish
         run: |
           image="$REGISTRY/kube-images/stalwart"
-          docker build --platform linux/amd64 \
-            --tag "${image}:${STALWART_VERSION}-amd64" \
-            --tag "${image}:sha-${{ forgejo.sha }}-amd64" ./src
-          docker push "${image}:${STALWART_VERSION}-amd64"
-          docker push "${image}:sha-${{ forgejo.sha }}-amd64"
+          docker build --platform linux/arm64 \
+            --tag "${image}:${STALWART_VERSION}-arm64" \
+            --tag "${image}:sha-${{ forgejo.sha }}-arm64" ./src
+          # Refuse to publish anything but an arm64 binary.
+          docker run --rm --platform linux/arm64 --entrypoint sh "${image}:${STALWART_VERSION}-arm64" -c \
+            'uname -m; head -c 20 /usr/local/bin/stalwart | od -An -tx1 -j18 -N2' | tee /tmp/arch
+          grep -q aarch64 /tmp/arch && grep -q 'b7 00' /tmp/arch
+          docker push "${image}:${STALWART_VERSION}-arm64"
+          docker push "${image}:sha-${{ forgejo.sha }}-arm64"
