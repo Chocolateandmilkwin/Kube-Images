@@ -1,0 +1,77 @@
+name: Publish Stalwart image
+
+# Builds the open-source (AGPL) edition of the Stalwart mail server from an upstream release and
+# publishes it to this Forgejo's container registry. Upstream's own images also contain the code
+# under the proprietary Stalwart Enterprise License (dormant without a licence key). This build runs
+# upstream's ossify.py, which deletes every file and snippet under that licence, refuses to go on if
+# any is left, and compiles without the "enterprise" feature.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".forgejo/workflows/publish-stalwart.yaml"
+  workflow_dispatch:
+
+env:
+  # Upstream release to build: https://github.com/stalwartlabs/stalwart/releases
+  STALWART_VERSION: "1.2.4"
+  # To be switched to the forks/stalwart mirror on this Forgejo once it exists.
+  STALWART_SOURCE: https://github.com/stalwartlabs/stalwart.git
+  # Pushed inside the cluster, bypassing Traefik (see forgejo-runner.yaml); pull it as
+  # forgejo.nsns.dk/chocolateandmilkwin/stalwart, which is the same registry.
+  REGISTRY: forgejo-http.tools.svc.cluster.local:3000
+  DOCKER_HOST: tcp://host.docker.internal:2375
+  DOCKER_BUILDKIT: "1"
+
+jobs:
+  amd64:
+    # amd64 runner on the Framework nodes (forgejo-runner-framework.yaml). It can't emulate arm64,
+    # so an arm64 image needs its own job later.
+    runs-on: docker-amd64
+    steps:
+      - name: Install Docker CLI
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends docker.io
+
+      - name: Fetch upstream source
+        run: git clone --depth 1 --branch "v${STALWART_VERSION}" "$STALWART_SOURCE" src
+
+      - name: Remove the proprietary code
+        run: |
+          python3 src/resources/scripts/ossify.py src/crates
+          # Nothing licensed only under the Stalwart Enterprise License may be left to compile.
+          if grep -rl 'SPDX-License-Identifier: LicenseRef-SEL' src/crates --include='*.rs'; then
+            echo "Code under the Stalwart Enterprise License is still there after ossify.py" >&2
+            exit 1
+          fi
+
+      - name: Adjust upstream's Dockerfile
+        # Drop "enterprise" from the feature lists. The runner's Docker daemon has 5 CPUs and 8 GiB,
+        # so limit cargo to 4 parallel jobs and use thin LTO; upstream's fat LTO needs more memory.
+        run: |
+          sed -i \
+            -e 's/ enterprise / /g' \
+            -e 's|^FROM --platform=\$BUILDPLATFORM chef AS builder$|&\nENV CARGO_BUILD_JOBS=4 CARGO_PROFILE_RELEASE_LTO=thin CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16|' \
+            src/Dockerfile
+          if grep -n enterprise src/Dockerfile; then
+            echo "The Dockerfile still enables the enterprise feature" >&2
+            exit 1
+          fi
+          grep -q '^ENV CARGO_BUILD_JOBS=4 ' src/Dockerfile
+
+      - name: Log in to the Forgejo container registry
+        run: |
+          printf '%s' '${{ secrets.REGISTRY_TOKEN }}' | docker login "$REGISTRY" \
+            --username '${{ secrets.REGISTRY_USERNAME }}' \
+            --password-stdin
+
+      - name: Build and publish
+        run: |
+          image="$REGISTRY/chocolateandmilkwin/stalwart"
+          docker build --platform linux/amd64 \
+            --tag "${image}:${STALWART_VERSION}-amd64" \
+            --tag "${image}:sha-${{ forgejo.sha }}-amd64" ./src
+          docker push "${image}:${STALWART_VERSION}-amd64"
+          docker push "${image}:sha-${{ forgejo.sha }}-amd64"
