@@ -64,7 +64,8 @@ jobs:
           grep -q '^ENV CARGO_BUILD_JOBS=4 ' src/Dockerfile
 
       - name: Enable arm64 emulation
-        # Registers QEMU for arm64 binaries in the Framework node's kernel (until it reboots).
+        # Makes sure the Framework node's kernel runs arm64 binaries through QEMU. It already did
+        # when this was written; this only matters if that registration ever goes away.
         run: docker run --privileged --rm docker.io/tonistiigi/binfmt:qemu-v10.2.3 --install arm64
 
       - name: Log in to the Forgejo container registry
