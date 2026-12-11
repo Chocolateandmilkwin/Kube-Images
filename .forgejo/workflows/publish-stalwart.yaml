@@ -16,10 +16,11 @@ on:
 env:
   # Upstream release to build: https://github.com/stalwartlabs/stalwart/releases
   STALWART_VERSION: "1.2.4"
-  # To be switched to the forks/stalwart mirror on this Forgejo once it exists.
-  STALWART_SOURCE: https://github.com/stalwartlabs/stalwart.git
+  # Public pull mirror of github.com/stalwartlabs/stalwart on this Forgejo (Actions off there, so
+  # upstream's own CI never runs here), read inside the cluster.
+  STALWART_SOURCE: http://forgejo-http.tools.svc.cluster.local:3000/kube-images/stalwart.git
   # Pushed inside the cluster, bypassing Traefik (see forgejo-runner.yaml); pull it as
-  # forgejo.nsns.dk/chocolateandmilkwin/stalwart, which is the same registry.
+  # forgejo.nsns.dk/kube-images/stalwart, which is the same registry.
   REGISTRY: forgejo-http.tools.svc.cluster.local:3000
   DOCKER_HOST: tcp://host.docker.internal:2375
   DOCKER_BUILDKIT: "1"
@@ -69,7 +70,7 @@ jobs:
 
       - name: Build and publish
         run: |
-          image="$REGISTRY/chocolateandmilkwin/stalwart"
+          image="$REGISTRY/kube-images/stalwart"
           docker build --platform linux/amd64 \
             --tag "${image}:${STALWART_VERSION}-amd64" \
             --tag "${image}:sha-${{ forgejo.sha }}-amd64" ./src
