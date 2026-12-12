@@ -1,0 +1,67 @@
+name: Publish Roundcube image
+
+# Roundcube webmail (the official image) with the RCMCardDAV plugin added, so Roundcube's address
+# book is the user's contacts in Stalwart (CardDAV) instead of a list of its own. The plugin release
+# is self-contained (its PHP dependencies are in the tarball) and checked against its SHA-256, so
+# nothing is downloaded when a pod starts.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".forgejo/workflows/publish-roundcube.yaml"
+  workflow_dispatch:
+
+env:
+  # https://hub.docker.com/r/roundcube/roundcubemail/tags
+  ROUNDCUBE_VERSION: "1.7.7"
+  # https://github.com/mstilkerich/rcmcarddav/releases (GPL-2.0)
+  CARDDAV_VERSION: "5.1.5"
+  CARDDAV_SHA256: aea05586822848d9b2f2cdac6b59bdd500d3f93b1b0eeba0295a4aaeb335ad18
+  # Pushed inside the cluster, bypassing Traefik (see forgejo-runner.yaml); pull it as
+  # forgejo.nsns.dk/kube-images/roundcube, which is the same registry.
+  REGISTRY: forgejo-http.tools.svc.cluster.local:3000
+  DOCKER_HOST: tcp://host.docker.internal:2375
+  DOCKER_BUILDKIT: "1"
+
+jobs:
+  arm64:
+    # Built natively on the arm64 radxa runner; nothing is compiled.
+    runs-on: docker
+    steps:
+      - name: Install Docker CLI
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends docker.io
+
+      - name: Fetch the CardDAV plugin
+        run: |
+          mkdir build
+          curl -fsSLo carddav.tar.gz \
+            "https://github.com/mstilkerich/rcmcarddav/releases/download/v${CARDDAV_VERSION}/carddav-v${CARDDAV_VERSION}.tar.gz"
+          echo "${CARDDAV_SHA256}  carddav.tar.gz" | sha256sum -c -
+          tar -xzf carddav.tar.gz -C build
+          test -f build/carddav/carddav.php
+
+      - name: Log in to the Forgejo container registry
+        run: |
+          printf '%s' '${{ secrets.REGISTRY_TOKEN }}' | docker login "$REGISTRY" \
+            --username '${{ secrets.REGISTRY_USERNAME }}' \
+            --password-stdin
+
+      - name: Build and publish
+        run: |
+          image="$REGISTRY/kube-images/roundcube"
+          # The image's entrypoint copies /usr/src/roundcubemail to the web root when a pod starts.
+          cat > build/Dockerfile <<EOF
+          FROM docker.io/roundcube/roundcubemail:${ROUNDCUBE_VERSION}-apache
+          COPY carddav/ /usr/src/roundcubemail/plugins/carddav/
+          EOF
+          docker build \
+            --tag "${image}:${ROUNDCUBE_VERSION}-arm64" \
+            --tag "${image}:sha-${{ forgejo.sha }}-arm64" ./build
+          docker run --rm --entrypoint sh "${image}:${ROUNDCUBE_VERSION}-arm64" -c \
+            'uname -m; test -f /usr/src/roundcubemail/plugins/carddav/carddav.php && echo plugin-ok' | tee /tmp/check
+          grep -q aarch64 /tmp/check && grep -q plugin-ok /tmp/check
+          docker push "${image}:${ROUNDCUBE_VERSION}-arm64"
+          docker push "${image}:sha-${{ forgejo.sha }}-arm64"
