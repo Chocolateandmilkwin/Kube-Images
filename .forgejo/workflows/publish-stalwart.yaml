@@ -11,6 +11,7 @@ on:
       - main
     paths:
       - ".forgejo/workflows/publish-stalwart.yaml"
+      - "scripts/ossify-webui.py"
   workflow_dispatch:
 
 env:
@@ -19,6 +20,17 @@ env:
   # Public pull mirror of github.com/stalwartlabs/stalwart on this Forgejo (Actions off there, so
   # upstream's own CI never runs here), read inside the cluster.
   STALWART_SOURCE: http://forgejo-http.tools.svc.cluster.local:3000/kube-images/stalwart.git
+  # The web interface (/admin, /account), from https://github.com/stalwartlabs/webui/releases.
+  # Upstream's server downloads it from GitHub at startup; this image carries our own build of it,
+  # without the enterprise pages, and Stalwart's "Application" settings point at the file.
+  WEBUI_VERSION: "2.2.0"
+  WEBUI_SOURCE: http://forgejo-http.tools.svc.cluster.local:3000/kube-images/stalwart-webui.git
+  # The spam filter rules (Apache-2.0/MIT), https://github.com/stalwartlabs/spam-filter/tags; also
+  # downloaded from GitHub by upstream's server, and also baked in here (setting spamFilterRulesUrl).
+  SPAM_FILTER_VERSION: "3.0.5"
+  SPAM_FILTER_SOURCE: http://forgejo-http.tools.svc.cluster.local:3000/kube-images/stalwart-spam-filter.git
+  # This repository, for scripts/ossify-webui.py.
+  KUBE_IMAGES_SOURCE: http://forgejo-http.tools.svc.cluster.local:3000/kube-images/Kube-Images.git
   # Pushed inside the cluster, bypassing Traefik (see forgejo-runner.yaml); pull it as
   # forgejo.nsns.dk/kube-images/stalwart, which is the same registry.
   REGISTRY: forgejo-http.tools.svc.cluster.local:3000
@@ -38,7 +50,13 @@ jobs:
           apt-get install --yes --no-install-recommends docker.io
 
       - name: Fetch upstream source
-        run: git clone --depth 1 --branch "v${STALWART_VERSION}" "$STALWART_SOURCE" src
+        run: |
+          git clone --depth 1 --branch "v${STALWART_VERSION}" "$STALWART_SOURCE" src
+          mkdir extras
+          git clone --depth 1 --branch "v${WEBUI_VERSION}" "$WEBUI_SOURCE" extras/webui
+          git clone --depth 1 --branch "v${SPAM_FILTER_VERSION}" "$SPAM_FILTER_SOURCE" extras/spam-filter
+          git clone "$KUBE_IMAGES_SOURCE" kube-images
+          git -C kube-images checkout --quiet "${{ forgejo.sha }}"
 
       - name: Remove the proprietary code
         run: |
@@ -48,6 +66,9 @@ jobs:
             echo "Code under the Stalwart Enterprise License is still there after ossify.py" >&2
             exit 1
           fi
+          # The web interface: deletes the enterprise dashboard and live tracing and the hooks that
+          # load them; fails if anything under that licence is left.
+          python3 kube-images/scripts/ossify-webui.py extras/webui
 
       - name: Adjust upstream's Dockerfile
         # Drop "enterprise" from the feature lists. The runner's Docker daemon has 5 CPUs and 8 GiB,
@@ -77,12 +98,32 @@ jobs:
       - name: Build and publish
         run: |
           image="$REGISTRY/kube-images/stalwart"
+          docker build --platform linux/arm64 --tag stalwart-server:build ./src
+          # Second layer: the web interface and the spam filter rules, built natively (they are the
+          # same for every architecture) and copied into the arm64 server image. Stalwart reads them
+          # from file:///usr/local/share/stalwart/ (see mail/stalwart.yaml in the Kubernetes repo).
+          cat > extras/Dockerfile <<'EOF'
+          FROM --platform=$BUILDPLATFORM docker.io/library/node:22-bookworm AS webui
+          WORKDIR /webui
+          COPY webui/ ./
+          RUN npm ci --no-audit --no-fund && npm run typecheck && npm run build \
+           && python3 -c "import shutil; shutil.make_archive('/webui', 'zip', 'dist')"
+          FROM --platform=$BUILDPLATFORM docker.io/library/python:3.13-slim AS spamfilter
+          WORKDIR /spam-filter
+          COPY spam-filter/ ./
+          RUN python3 generate_rules_json.py && cp spam-filter-rules.json.gz /
+          FROM stalwart-server:build
+          COPY --from=webui /webui.zip /usr/local/share/stalwart/webui.zip
+          COPY --from=spamfilter /spam-filter-rules.json.gz /usr/local/share/stalwart/spam-filter-rules.json.gz
+          EOF
           docker build --platform linux/arm64 \
             --tag "${image}:${STALWART_VERSION}-arm64" \
-            --tag "${image}:sha-${{ forgejo.sha }}-arm64" ./src
-          # Refuse to publish anything but an arm64 binary.
+            --tag "${image}:sha-${{ forgejo.sha }}-arm64" ./extras
+          # Refuse to publish anything but an arm64 binary, or an image without the extras.
           docker run --rm --platform linux/arm64 --entrypoint sh "${image}:${STALWART_VERSION}-arm64" -c \
-            'uname -m; head -c 20 /usr/local/bin/stalwart | od -An -tx1 -j18 -N2' | tee /tmp/arch
+            'uname -m; head -c 20 /usr/local/bin/stalwart | od -An -tx1 -j18 -N2; ls -l /usr/local/share/stalwart' \
+            | tee /tmp/arch
           grep -q aarch64 /tmp/arch && grep -q 'b7 00' /tmp/arch
+          grep -q ' webui.zip$' /tmp/arch && grep -q ' spam-filter-rules.json.gz$' /tmp/arch
           docker push "${image}:${STALWART_VERSION}-arm64"
           docker push "${image}:sha-${{ forgejo.sha }}-arm64"
