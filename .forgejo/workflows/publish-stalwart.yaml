@@ -12,6 +12,7 @@ on:
     paths:
       - ".forgejo/workflows/publish-stalwart.yaml"
       - "scripts/ossify-webui.py"
+      - "stalwart/**"
   workflow_dispatch:
 
 env:
@@ -29,7 +30,7 @@ env:
   # downloaded from GitHub by upstream's server, and also baked in here (setting spamFilterRulesUrl).
   SPAM_FILTER_VERSION: "3.0.5"
   SPAM_FILTER_SOURCE: http://forgejo-http.tools.svc.cluster.local:3000/kube-images/stalwart-spam-filter.git
-  # This repository, for scripts/ossify-webui.py.
+  # This repository, for scripts/ossify-webui.py and stalwart/webui.patch.
   KUBE_IMAGES_SOURCE: http://forgejo-http.tools.svc.cluster.local:3000/kube-images/Kube-Images.git
   # Pushed inside the cluster, bypassing Traefik (see forgejo-runner.yaml); pull it as
   # forgejo.nsns.dk/kube-images/stalwart, which is the same registry.
@@ -69,6 +70,12 @@ jobs:
           # The web interface: deletes the enterprise dashboard and live tracing and the hooks that
           # load them; fails if anything under that licence is left.
           python3 kube-images/scripts/ossify-webui.py extras/webui
+
+      - name: Add our changes to the web interface
+        # stalwart/webui.patch: a "Webmail" button in the top bar (Roundcube at /webmail/ on the same
+        # host), and a sign-in page that remembers the last address and continues with it once per
+        # tab. Fails if upstream changed the lines it touches; make it again from a fresh checkout.
+        run: git -C extras/webui apply --verbose "$PWD/kube-images/stalwart/webui.patch"
 
       - name: Adjust upstream's Dockerfile
         # Drop "enterprise" from the feature lists. The runner's Docker daemon has 5 CPUs and 8 GiB,

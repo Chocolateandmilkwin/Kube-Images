@@ -1,0 +1,91 @@
+diff --git a/src/components/layout/TopBar.tsx b/src/components/layout/TopBar.tsx
+index 5663756..580c83f 100644
+--- a/src/components/layout/TopBar.tsx
++++ b/src/components/layout/TopBar.tsx
+@@ -6,7 +6,7 @@
+ 
+ import { Link, useNavigate } from 'react-router-dom';
+ import { useTranslation } from 'react-i18next';
+-import { LogOut, Menu, Moon, Search, Sparkles, Sun, User } from 'lucide-react';
++import { LogOut, Mail, Menu, Moon, Search, Sparkles, Sun, User } from 'lucide-react';
+ import { Button } from '@/components/ui/button';
+ import { CommandPalette } from '@/components/common/CommandPalette';
+ import {
+@@ -119,6 +119,14 @@ export function TopBar() {
+ 
+         <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
+ 
++        {/* nsns.dk: Roundcube webmail on the same host. */}
++        <Button variant="ghost" asChild>
++          <a href="/webmail/" title={t('webmail', 'Webmail')} aria-label={t('webmail', 'Webmail')}>
++            <Mail aria-hidden="true" />
++            <span className="hidden sm:inline">{t('webmail', 'Webmail')}</span>
++          </a>
++        </Button>
++
+         <Button variant="ghost" size="icon" onClick={toggleTheme} aria-label={t('toggleTheme', 'Toggle theme')}>
+           {theme === 'light' ? (
+             <Moon aria-hidden="true" className="h-4 w-4" />
+diff --git a/src/pages/LoginPage.tsx b/src/pages/LoginPage.tsx
+index d0b651b..c107400 100644
+--- a/src/pages/LoginPage.tsx
++++ b/src/pages/LoginPage.tsx
+@@ -4,7 +4,7 @@
+  * SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-SEL
+  */
+ 
+-import { type FormEvent, useState } from 'react';
++import { type FormEvent, useEffect, useState } from 'react';
+ import { useLocation } from 'react-router-dom';
+ import { useTranslation } from 'react-i18next';
+ import { ArrowRight, Loader2 } from 'lucide-react';
+@@ -17,11 +17,17 @@ import { startAuthFlow } from '@/services/auth/oauth';
+ import { errorMessage } from '@/lib/jmapErrors';
+ import { useAuthStore } from '@/stores/authStore';
+ 
++// nsns.dk: this browser remembers the last address that signed in, and the first time a tab reaches
++// this page it continues with that address at once (Authentik, already signed in, sends the user
++// straight back). Only once per tab, so a failed sign-in or a sign-out stops here, address filled in.
++const LAST_LOGIN = 'nsns.lastLogin';
++const LOGIN_STARTED = 'nsns.loginStarted';
++
+ export default function LoginPage() {
+   const { t } = useTranslation();
+   const location = useLocation();
+   const originalPath = (location.state as { from?: string } | null)?.from ?? null;
+-  const [username, setUsername] = useState('');
++  const [username, setUsername] = useState(() => localStorage.getItem(LAST_LOGIN) ?? '');
+   const [error, setError] = useState<string | null>(null);
+   const [loading, setLoading] = useState(false);
+   const sessionExpired = useAuthStore((s) => s.sessionExpired);
+@@ -32,18 +38,29 @@ export default function LoginPage() {
+     e.preventDefault();
+     const trimmed = username.trim();
+     if (!trimmed) return;
++    await signIn(trimmed);
++  }
+ 
++  async function signIn(name: string) {
+     setError(null);
+     setLoading(true);
++    sessionStorage.setItem(LOGIN_STARTED, '1');
+ 
+     try {
+-      await startAuthFlow(trimmed, originalPath);
++      await startAuthFlow(name, originalPath);
++      localStorage.setItem(LAST_LOGIN, name);
+     } catch (err) {
+       setError(errorMessage(err, t('login.error', 'An unexpected error occurred')));
+       setLoading(false);
+     }
+   }
+ 
++  useEffect(() => {
++    const remembered = localStorage.getItem(LAST_LOGIN);
++    if (remembered && !sessionStorage.getItem(LOGIN_STARTED)) void signIn(remembered);
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, []);
++
+   return (
+     <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-background px-4 py-10">
+       <div
